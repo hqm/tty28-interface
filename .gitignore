@@ -1,0 +1,10 @@
+build/
+scripts/pads.json
+scripts/boxes.json
+scripts/__pycache__/
+*-backups/
+fp-info-cache
+.DS_Store
+__pycache__/
+tty28.zip
+order/

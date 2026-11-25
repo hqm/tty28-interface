@@ -1,0 +1,6 @@
+(version 1)
+# Reinforced-style isolation between the 120 V loop side (netclass HV) and the Pi side.
+# U1/U2 pad rows are 7.62 mm apart (6.02 mm copper gap) with a milled slot between them.
+(rule "loop-to-pi isolation"
+  (condition "A.NetClass == 'HV' && B.NetClass == 'Default'")
+  (constraint clearance (min 6.0mm)))
