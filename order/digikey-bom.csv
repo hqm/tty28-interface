@@ -1,0 +1,18 @@
+Quantity,Manufacturer,Manufacturer Part Number,Reference,Value,Description,Notes
+1,onsemi,H11D1M,U1,H11D1,"Optocoupler, 300V phototransistor, DIP-6",TX isolator. Do NOT substitute 4N35 (70V)
+1,Lite-On,LTV-817,U2,PC817,"Optocoupler, phototransistor, DIP-4",RX isolator
+1,onsemi,2N3904BU,Q1,2N3904,"NPN 40V, TO-92",
+1,onsemi,MJE340G,Q2,MJE340,"NPN 300V 0.5A, TO-225/TO-126",
+1,Littelfuse,P6KE200CA,D1,P6KE200CA,"TVS 200V bidirectional, DO-15",Inductive-kick clamp
+4,onsemi,1N4007RLG,D2-D5,1N4007,"Rectifier 1000V 1A, DO-41",Loop bridge
+1,Yageo,CFR-25JB-52-180R,R1,180,"180R 1/4W 5% axial",
+1,Yageo,CFR-25JB-52-2K2,R2,2.2k,"2.2k 1/4W 5% axial",
+2,Yageo,CFR-25JB-52-10K,"R3,R6",10k,"10k 1/4W 5% axial",
+1,Yageo,CFR-25JB-52-100K,R4,100k,"100k 1/4W 5% axial",
+1,Yageo,CFR-25JB-52-33R,R5,33,"33R 1/4W 5% axial",
+3,Littelfuse,37001000410,F1,100mA F,"Fuse TR5 100mA fast-acting 250V, 370 series",1 to fit + 2 spares. Alt fast-acting: 37301000430 (373 series). NOT 372/374 (time-lag)
+1,Littelfuse,56000001009,F1 socket,TR5 socket,"Fuseholder TR5, 560 series, PCB",Optional: lets F1 be replaced. Matches the board footprint
+1,Sullins,PPTC202LFBN-RC,J1,RPi GPIO,"2x20 female header 2.54mm, 8.5mm",Use a stacking/extra-tall header if the Pi has a heatsink
+1,Phoenix Contact,1715721,J2,LOOP,"Terminal block 2-pos 5.08mm, MKDS 1,5/2-5,08",Cheaper equivalent: On Shore OSTVN02A150
+4,Wurth Elektronik,970110155,MH1-MH4,M2.5x11 F-F,"Hex standoff M2.5 11mm polyamide (nylon), female-female",Must be nylon: Pi mounting holes are grounded and two sit under the loop side
+8,Keystone,29331,MH1-MH4,M2.5x6,"Machine screw M2.5x0.45 x 6mm pan head slotted, nylon",2 per standoff (HAT top + Pi bottom)
