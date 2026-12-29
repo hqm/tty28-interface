@@ -11,6 +11,16 @@ French, and the two can be combined. The real story file runs in the dfrotz
 Z-machine interpreter. Each command gives one ending, then the story starts
 over. EXIT or QUIT goes back to chat.
 
+A game in progress is noted in ~/.local/state/tty28-claude.json, so when the
+program starts again (a reboot, a power cut, a crash) it goes straight back into
+the game, in the same language, and prints YOU ARE IN THE AISLE. EXIT or QUIT
+clears the note.
+
+The BREAK key starts the game over, when a game is on: it stops whatever is
+printing (at the end of the line), drops what was typed, and prints YOU ARE IN
+THE AISLE. In chat BREAK does nothing, so an open loop (teletype switched off)
+cannot start a game.
+
 The story's own parser only takes short commands in its own words. So what the
 player types is tried as it is, and if the story does not take it, Claude
 guesses a command built from the story's vocabulary (read from the story file).
@@ -28,18 +38,24 @@ what it hears while it prints.
 
 Needs ANTHROPIC_API_KEY (or another credential the anthropic SDK reads).
 
+To start at boot, install tty28-claude.service (next to this file) as a systemd
+user service. The steps are in that file.
+
 Usage:
   tty28_claude.py              # chat on /dev/serial0
   tty28_claude.py --usos       # machine has unshift-on-space
   tty28_claude.py --dry        # no teletype: type on stdin, see the print on stdout
 """
 import argparse
+import json
 import sys
 import textwrap
 import os
+import pathlib
 import re
 import select
 import subprocess
+import termios
 import time
 import unicodedata
 
@@ -77,6 +93,7 @@ may have typos or stray characters. Guess what they mean. Answer in the user's \
 language; accents do not print."""
 
 STORY = os.path.expanduser("~/games/Aisle.z5")
+STATE = os.path.expanduser("~/.local/state/tty28-claude.json")
 YES_WORDS = ("", "Y", "YES", "O", "OUI")
 NO_WORDS = ("N", "NO", "NON")
 QUIT_WORDS = ("QUIT", "Q", "EXIT", "BYE", "QUITTER")
@@ -163,8 +180,20 @@ def encode(lines, fresh):
     return out
 
 
+class Break(Exception):
+    """The BREAK key was pressed."""
+
+
+MARK = b"\xff\x00\x00"       # how the tty driver reports a break once PARMRK is set
+
+
 class Teletype:
     def __init__(self, port, usos):
+        # PARMRK: a break arrives as MARK, not as a lone 0 (which is also the BLANK key).
+        # No 5-bit character is 0xFF, so MARK cannot be typed.
+        attrs = termios.tcgetattr(port.fd)
+        attrs[0] = (attrs[0] | termios.PARMRK) & ~(termios.IGNBRK | termios.BRKINT)
+        termios.tcsetattr(port.fd, termios.TCSANOW, attrs)
         self.port = port
         self.usos = usos
         self.shift = LTRS
@@ -174,13 +203,25 @@ class Teletype:
         lines = clean(text, limit)
         if not lines:
             return
-        codes = encode(lines, self.fresh)
-        self.port.write(bytes(codes))
-        self.port.flush()               # waits until the last character has left
-        time.sleep(0.5)
-        self.port.reset_input_buffer()  # drop our own echo from the loop
+        for i, line in enumerate(lines):    # a line at a time, so BREAK can stop a long print
+            self.port.write(bytes(encode([line], self.fresh)))
+            self.port.flush()               # waits until the last character has left
+            self.fresh = True
+            if i == len(lines) - 1:
+                time.sleep(0.5)
+            # what we hear now is our own echo from the loop: dropped, but for a break
+            if MARK in self.port.read(self.port.in_waiting):
+                self.broken()
         self.shift = LTRS
-        self.fresh = True
+
+    def broken(self):
+        """A break was heard: wait for the loop to go quiet, then raise Break."""
+        print("BREAK", flush=True)
+        while self.port.read(1):
+            pass
+        self.port.reset_input_buffer()
+        self.shift = LTRS
+        raise Break
 
     def hear(self, blank=False):
         """Wait for a line from the keyboard and return it.
@@ -201,6 +242,10 @@ class Teletype:
                     buf, ended = [], False
                 continue
             last = now
+            if b == MARK[:1]:
+                if self.port.read(2) == MARK[1:]:
+                    self.broken()
+                continue
             code = b[0] & 0x1F
             if code in (LTRS, FIGS):
                 self.shift = code
@@ -234,6 +279,8 @@ class Console:
             line = sys.stdin.readline()
             if not line:
                 raise KeyboardInterrupt
+            if line.strip() == "/break":        # stands in for the BREAK key
+                raise Break
             if line.strip() or blank:
                 return line.strip().upper()
 
@@ -347,7 +394,26 @@ def to_french(client, text, cache):
     return cache[text]
 
 
-def play(tty, story, client, french, opening=True):
+def note_game(state, french):
+    """Note the game in progress (french=None: no game), for the next start."""
+    path = pathlib.Path(state)
+    if french is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"game": "AISLE", "french": french}))
+
+
+def noted_game(state):
+    """The note left by note_game, or None."""
+    try:
+        note = json.loads(pathlib.Path(state).read_text())
+        return {"french": bool(note["french"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def play(tty, story, client, french, opening=True, state=STATE):
     """Run the story file in dfrotz with the teletype as its terminal, until QUIT."""
     cmd = ["dfrotz", "-m", "-p", "-Z", "0", "-w", "72", "-h", "999", story]
     try:
@@ -380,6 +446,7 @@ def play(tty, story, client, french, opening=True):
                 title=os.path.splitext(os.path.basename(story))[0], scene=scene,
                 verbs=" ".join(verbs), preps=" ".join(preps), others=" ".join(others))
             known = {w[:9] for w in verbs + preps + others}
+            note_game(state, french)
             if opening:
                 show(scene)
             else:
@@ -411,6 +478,7 @@ def play(tty, story, client, french, opening=True):
                     break
                 if line in LANG_WORDS:
                     french = LANG_WORDS[line]
+                    note_game(state, french)
                     tty.say("FRANCAIS" if french else "ENGLISH")
                     continue
                 if line.split()[0].lower() in META:
@@ -443,25 +511,34 @@ def play(tty, story, client, french, opening=True):
                     text = reply                # something else typed: take it as the next move
         finally:
             proc.kill()
+    note_game(state, None)                      # left by QUIT: a restart goes to chat
     tty.say("AU REVOIR" if french else "BYE")
 
 
-def chat(tty, story):
+def chat(tty, story, state=STATE):
     client = anthropic.Anthropic()
     history = []
-    tty.say("CLAUDE ON")
-    while True:
+
+    def game(french, opening):
+        """Play until QUIT. BREAK starts the game over, in the language it was in."""
+        while True:
+            try:
+                return play(tty, story, client, french, opening, state)
+            except Break:
+                french, opening = (noted_game(state) or {"french": french})["french"], False
+
+    def turn():
+        nonlocal history
         text = tty.hear()
         print(f"> {text}", flush=True)
         if text.split()[0] == "AISLE":
             options = text.split()[1:]
-            play(tty, story, client, french="FRENCH" in options or "FRANCAIS" in options,
-                 opening="N" not in options)
-            continue
+            game("FRENCH" in options or "FRANCAIS" in options, "N" not in options)
+            return
         if text == "NEW":
             history = []
             tty.say("OK")
-            continue
+            return
         if len(history) >= 2 * MAX_TURNS:
             history = []
         history.append({"role": "user", "content": text})
@@ -471,24 +548,39 @@ def chat(tty, story):
         print(f"< {answer}", flush=True)
         tty.say(answer)
 
+    try:
+        noted = noted_game(state)
+        if noted:                   # a game was on when the program stopped
+            game(noted["french"], False)
+        else:
+            tty.say("CLAUDE ON")
+    except Break:
+        pass
+    while True:
+        try:
+            turn()
+        except Break:
+            pass                    # in chat BREAK only drops the line or cuts the print short
+
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dev", default="/dev/serial0")
     ap.add_argument("--usos", action="store_true", help="machine has unshift-on-space")
     ap.add_argument("--story", default=STORY, help="Z-machine story file for GAME")
+    ap.add_argument("--state", default=STATE, help="where a game in progress is noted")
     ap.add_argument("--dry", action="store_true", help="use stdin/stdout, not the teletype")
     args = ap.parse_args()
     try:
         if args.dry:
-            chat(Console(), args.story)
+            chat(Console(), args.story, args.state)
             return
         import serial
         with serial.Serial(args.dev, 75, bytesize=serial.FIVEBITS,
                            parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_TWO,
                            xonxoff=False, rtscts=False, timeout=0.2) as port:
             port.reset_input_buffer()
-            chat(Teletype(port, args.usos), args.story)
+            chat(Teletype(port, args.usos), args.story, args.state)
     except KeyboardInterrupt:
         pass
 

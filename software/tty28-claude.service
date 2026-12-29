@@ -1,0 +1,27 @@
+# Runs tty28_claude.py on the teletype from boot, as the user who owns the clone.
+# A game that was in progress when the Pi went down comes back by itself.
+#
+# Install (once, as that user, with the clone in ~/tty28-interface and the
+# venv in ~/tty28-venv):
+#   mkdir -p ~/.config/systemd/user
+#   cp ~/tty28-interface/software/tty28-claude.service ~/.config/systemd/user/
+#   printf 'ANTHROPIC_API_KEY=...\n' > ~/.config/tty28-claude.env; chmod 600 ~/.config/tty28-claude.env
+#   sudo loginctl enable-linger $USER      # start at boot, without a login
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now tty28-claude
+#
+# The service holds the serial port: stop it before running the other tty28 scripts.
+
+[Unit]
+Description=Claude chat on the Model 28 teletype
+ConditionPathExists=%h/.config/tty28-claude.env
+
+[Service]
+EnvironmentFile=%h/.config/tty28-claude.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/tty28-venv/bin/python %h/tty28-interface/software/tty28_claude.py
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

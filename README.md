@@ -24,6 +24,7 @@ isolate the loop from the Pi.
 | `build.sh` | Regenerates schematic → netlist → PCB and runs ERC/DRC. **It overwrites the KiCad files**, so stop using it once you start hand-editing in KiCad |
 | `software/tty28.py` | Pi-side Baudot bridge (pyserial) |
 | `software/tty28_claude.py` | Chat with Claude on the teletype; `AISLE` plays Aisle in `dfrotz`, with Claude turning free-form or French typing into the game's commands. Setup notes are in the file's docstring |
+| `software/tty28-claude.service` | systemd user service that runs `tty28_claude.py` from boot; a game in progress comes back after a reboot. Install steps are in the file |
 | `software/tty28_test.py` | Debug: print a test message (or `--ryry`) on the teletype |
 | `software/tty28_recv.py` | Debug: decode whatever the teletype sends and print it on the Pi terminal (`--raw` shows codes) |
 | `software/gpiowatch.py` | Debug: sample GPIO levels via `/dev/gpiomem` and count transitions, to see whether RXD moves at all |
