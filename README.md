@@ -23,6 +23,7 @@ isolate the loop from the Pi.
 | `scripts/` | Generators: `gen_sch.py`, `gen_pcb.py`, and `layout.py` (placement and routing) |
 | `build.sh` | Regenerates schematic → netlist → PCB and runs ERC/DRC. **It overwrites the KiCad files**, so stop using it once you start hand-editing in KiCad |
 | `software/tty28.py` | Pi-side Baudot bridge (pyserial) |
+| `software/tty28_claude.py` | Chat with Claude on the teletype; `GAME` plays Aisle in `dfrotz`. Setup notes are in the file's docstring |
 | `software/tty28_test.py` | Debug: print a test message (or `--ryry`) on the teletype |
 | `software/tty28_recv.py` | Debug: decode whatever the teletype sends and print it on the Pi terminal (`--raw` shows codes) |
 | `software/gpiowatch.py` | Debug: sample GPIO levels via `/dev/gpiomem` and count transitions, to see whether RXD moves at all |
