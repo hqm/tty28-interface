@@ -5,10 +5,19 @@ Type a question on the teletype keyboard and end it with CR LF. After a short
 pause the answer prints. Keep typing right after CR LF to add another line to
 the same question. Type NEW on a line by itself to start a fresh conversation.
 
-Type GAME to play Aisle, Sam Barlow's one-move interactive fiction (1999). The
-real story file runs in the dfrotz Z-machine interpreter and the teletype is
-its terminal: Claude takes no part. Each command gives one ending, then the
-story starts over. QUIT goes back to chat.
+Type AISLE to play Aisle, Sam Barlow's one-move interactive fiction (1999).
+AISLE N skips the opening text, AISLE FRENCH (or AISLE FRANCAIS) starts in
+French, and the two can be combined. The real story file runs in the dfrotz
+Z-machine interpreter. Each command gives one ending, then the story starts
+over. EXIT or QUIT goes back to chat.
+
+The story's own parser only takes short commands in its own words. So what the
+player types is tried as it is, and if the story does not take it, Claude
+guesses a command built from the story's vocabulary (read from the story file).
+The teletype asks DID YOU MEAN ...? Y/N. Y or an empty line plays it, N lets the
+player type something else, EXIT leaves the game. Claude never writes story
+text. In French mode (FRANCAIS / ENGLISH switch at any time) Claude also
+translates the story's text to French.
 
 Needs: sudo apt install frotz, and the story file at ~/games/Aisle.z5 from
 https://www.ifarchive.org/if-archive/games/zcode/Aisle.z5
@@ -68,8 +77,46 @@ may have typos or stray characters. Guess what they mean. Answer in the user's \
 language; accents do not print."""
 
 STORY = os.path.expanduser("~/games/Aisle.z5")
-GAME_WORDS = ("GAME", "PLAY", "AISLE")
-QUIT_WORDS = ("QUIT", "Q", "EXIT", "BYE")
+YES_WORDS = ("", "Y", "YES", "O", "OUI")
+NO_WORDS = ("N", "NO", "NON")
+QUIT_WORDS = ("QUIT", "Q", "EXIT", "BYE", "QUITTER")
+LANG_WORDS = {"ENGLISH": False, "ANGLAIS": False, "FRENCH": True, "FRANCAIS": True}
+# words of the story's parser that would stop or confuse the interpreter
+META = set("save restore restart quit q undo script noscript unscript transcrip "
+           "verbose brief normal long short superbrie notify nouns pronouns objects "
+           "places score full fullscore oops again g".split())
+
+TO_COMMAND = """The player is playing {title}, a piece of interactive fiction, on \
+a teletype. The story has an old-style parser. It only takes short commands made \
+of its own words: a verb first, then maybe a noun, then maybe a preposition and a \
+second noun. Examples of the form: TAKE GNOCCHI, ASK WOMAN ABOUT ROME, SING, \
+LOOK AT TROLLEY.
+
+The player types freely, in English or French. Turn what they typed into the one \
+command, in English, that best does what they mean. Use only words from the \
+vocabulary below (long words are cut to 9 letters there, and may be typed in \
+full). Stay with what the player asked for: pick the closest command, not a \
+more interesting, safer or kinder one.
+
+Reply with the command alone on one line: no explanation, no punctuation, \
+nothing before or after it. If nothing the player \
+typed can be a command in this story, reply with a single ?
+
+You may also be shown what the story answered when the player's own words \
+were sent to it. If that answer shows the story did understand them (it is not \
+a parser complaint), reply ?
+
+The scene as the story opens:
+{scene}
+
+Verbs: {verbs}
+Prepositions: {preps}
+Other words: {others}"""
+
+TO_FRENCH = """Translate the text you are given, from a piece of interactive \
+fiction, into French. Stay faithful to the author's words and tone, add nothing, \
+and do not make it longer than you must. It will print on an upper-case \
+teletype. Reply with the translation only."""
 # notes from the interpreter about the story file, not part of the story
 WARNING = re.compile(r"^(Warning: .*\n(.*occurrences\).*\n)?| *\(occurrence \d+\) *\n)", re.M)
 
@@ -135,8 +182,11 @@ class Teletype:
         self.shift = LTRS
         self.fresh = True
 
-    def hear(self):
-        """Wait for a question from the keyboard and return it."""
+    def hear(self, blank=False):
+        """Wait for a line from the keyboard and return it.
+
+        blank: also return an empty line (CR LF alone) as "".
+        """
         buf = []
         ended = False
         last = time.monotonic()
@@ -146,7 +196,7 @@ class Teletype:
             if not b:
                 if ended and now - last >= IDLE:
                     text = " ".join("".join(buf).split())
-                    if text:
+                    if text or blank:
                         return text
                     buf, ended = [], False
                 continue
@@ -179,21 +229,21 @@ class Console:
         for line in clean(text, limit):
             print(line)
 
-    def hear(self):
+    def hear(self, blank=False):
         while True:
             line = sys.stdin.readline()
             if not line:
                 raise KeyboardInterrupt
-            if line.strip():
+            if line.strip() or blank:
                 return line.strip().upper()
 
 
-def call(client, system, messages):
+def call(client, system, messages, max_tokens=2000):
     """One request to Claude. Returns (reply, None) or (None, text of the error)."""
     try:
         reply = client.beta.messages.create(
             model=MODEL,
-            max_tokens=2000,
+            max_tokens=max_tokens,
             system=system,
             output_config={"effort": "low"},
             betas=["server-side-fallback-2026-07-01"],
@@ -253,37 +303,145 @@ def story_output(proc, quiet=1.0, limit=20):
     return text, False
 
 
-def play(tty, story):
+def vocabulary(story):
+    """The words the story's parser knows, from the Z-machine dictionary.
+
+    Returns (verbs, prepositions, other words), using the flags Inform stores
+    with each word.
+    """
+    a2 = " \n0123456789.,!?_#'\"/\\-:()"
+    with open(story, "rb") as f:
+        m = f.read()
+    d = int.from_bytes(m[8:10], "big")
+    d += 1 + m[d]                               # skip the word separators
+    size, count = m[d], int.from_bytes(m[d + 1:d + 3], "big")
+    verbs, preps, others = [], [], []
+    for i in range(count):
+        entry = m[d + 3 + i * size:d + 3 + (i + 1) * size]
+        word, alphabet = "", 0
+        for k in (0, 2, 4):
+            packed = int.from_bytes(entry[k:k + 2], "big")
+            for z in ((packed >> 10) & 31, (packed >> 5) & 31, packed & 31):
+                if z in (4, 5):
+                    alphabet = z - 3            # next character is from A1 or A2
+                    continue
+                if z >= 6 and alphabet < 2:
+                    word += chr(ord("a") + z - 6)
+                elif z > 6:
+                    word += a2[z - 6]
+                alphabet = 0
+        if not word.isalpha() or word in META:
+            continue
+        flags = entry[6]
+        (verbs if flags & 1 else preps if flags & 8 else others).append(word)
+    return verbs, preps, others
+
+
+def to_french(client, text, cache):
+    """The story's text in French. Falls back to the English if Claude fails."""
+    if text not in cache:
+        reply, err = call(client, TO_FRENCH, [{"role": "user", "content": text}], 4000)
+        if err or reply.stop_reason == "refusal" or not words(reply):
+            return text
+        cache[text] = words(reply)
+    return cache[text]
+
+
+def play(tty, story, client, french, opening=True):
     """Run the story file in dfrotz with the teletype as its terminal, until QUIT."""
     cmd = ["dfrotz", "-m", "-p", "-Z", "0", "-w", "72", "-h", "999", story]
     try:
+        verbs, preps, others = vocabulary(story)
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
     except FileNotFoundError:
-        tty.say("ERR: NO DFROTZ")
+        tty.say("ERR: NO DFROTZ OR STORY FILE")
         return
+    cache = {}
+
+    def show(text):
+        print(f"< {text}", flush=True)
+        tty.say(to_french(client, text, cache) if french else text, limit=None)
+
     with proc:
         try:
-            def send(line):
+            def turn(line):
+                """Send one line to the story. Returns (its answer, ended)."""
                 proc.stdin.write(line.encode("latin-1", "replace") + b"\n")
-
-            story_output(proc)              # the title page, which waits for a key
-            send("")
-            tty.say(story_output(proc)[0], limit=None)
-            while proc.poll() is None:
-                text = tty.hear()
-                print(f"> {text}", flush=True)
-                if text in QUIT_WORDS:
-                    break
-                send(text)
                 out, prompted = story_output(proc)
-                print(f"< {out}", flush=True)
-                tty.say(out, limit=None)
                 if not prompted:
-                    send("")                # any key: the story starts over
-                    story_output(proc)      # the opening again: not printed twice
+                    proc.stdin.write(b"\n")     # any key: the story starts over
+                    story_output(proc)          # the opening again: not printed twice
+                return out, not prompted
+
+            story_output(proc)                  # the title page, which waits for a key
+            proc.stdin.write(b"\n")
+            scene = story_output(proc)[0]
+            system = TO_COMMAND.format(
+                title=os.path.splitext(os.path.basename(story))[0], scene=scene,
+                verbs=" ".join(verbs), preps=" ".join(preps), others=" ".join(others))
+            known = {w[:9] for w in verbs + preps + others}
+            if opening:
+                show(scene)
+
+            def guess(text, answer):
+                """Claude's best guess at the story command for what the player typed."""
+                ask = f"Player typed: {text}"
+                if answer:
+                    ask += f"\nThe story answered: {answer}"
+                reply, err = call(client, system, [{"role": "user", "content": ask}])
+                if err or reply.stop_reason == "refusal" or not words(reply):
+                    return None
+                print(f"  claude: {words(reply)}", flush=True)
+                # only a line made of the story's own words counts as a command
+                for command in reversed(words(reply).upper().splitlines()):
+                    parts = command.lower().split()
+                    if parts and all(w[:9] in known for w in parts) and parts[0] not in META:
+                        return " ".join(command.split())
+                return None
+
+            text = None
+            while proc.poll() is None:
+                if text is None:
+                    text = tty.hear()
+                print(f"> {text}", flush=True)
+                line, text = text, None
+                if line in QUIT_WORDS:
+                    break
+                if line in LANG_WORDS:
+                    french = LANG_WORDS[line]
+                    tty.say("FRANCAIS" if french else "ENGLISH")
+                    continue
+                if line.split()[0].lower() in META:
+                    tty.say("NON" if french else "NO")
+                    continue
+                answer = None
+                if not french:
+                    answer, ended = turn(line)  # the story's own parser gets first try
+                    if ended:
+                        show(answer)
+                        continue
+                command = guess(line, answer)
+                if command is None or command == line:
+                    if answer:
+                        show(answer)
+                    else:
+                        tty.say("PAS COMPRIS")
+                    continue
+                tty.say(f"VOULEZ-VOUS DIRE {command}? O/N" if french
+                        else f"DID YOU MEAN {command}? Y/N")
+                reply = tty.hear(blank=True)
+                if reply in QUIT_WORDS:
+                    break
+                if reply in YES_WORDS:
+                    print(f"> {reply or 'Y'}", flush=True)
+                    show(turn(command)[0])
+                elif reply in NO_WORDS:
+                    print(f"> {reply}", flush=True)
+                else:
+                    text = reply                # something else typed: take it as the next move
         finally:
             proc.kill()
-    tty.say("BYE")
+    tty.say("AU REVOIR" if french else "BYE")
 
 
 def chat(tty, story):
@@ -293,8 +451,10 @@ def chat(tty, story):
     while True:
         text = tty.hear()
         print(f"> {text}", flush=True)
-        if text in GAME_WORDS:
-            play(tty, story)
+        if text.split()[0] == "AISLE":
+            options = text.split()[1:]
+            play(tty, story, client, french="FRENCH" in options or "FRANCAIS" in options,
+                 opening="N" not in options)
             continue
         if text == "NEW":
             history = []
