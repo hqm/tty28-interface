@@ -6,7 +6,7 @@ pause the answer prints. Keep typing right after CR LF to add another line to
 the same question. Type NEW on a line by itself to start a fresh conversation.
 
 Type AISLE to play Aisle, Sam Barlow's one-move interactive fiction (1999).
-AISLE N skips the opening text, AISLE FRENCH (or AISLE FRANCAIS) starts in
+AISLE N prints YOU ARE IN THE AISLE in place of the opening text, AISLE FRENCH (or AISLE FRANCAIS) starts in
 French, and the two can be combined. The real story file runs in the dfrotz
 Z-machine interpreter. Each command gives one ending, then the story starts
 over. EXIT or QUIT goes back to chat.
@@ -382,6 +382,8 @@ def play(tty, story, client, french, opening=True):
             known = {w[:9] for w in verbs + preps + others}
             if opening:
                 show(scene)
+            else:
+                tty.say("VOUS ETES DANS L'ALLEE." if french else "YOU ARE IN THE AISLE.")
 
             def guess(text, answer):
                 """Claude's best guess at the story command for what the player typed."""
