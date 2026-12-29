@@ -54,6 +54,7 @@ import os
 import pathlib
 import re
 import select
+import shutil
 import subprocess
 import termios
 import time
@@ -415,12 +416,15 @@ def noted_game(state):
 
 def play(tty, story, client, french, opening=True, state=STATE):
     """Run the story file in dfrotz with the teletype as its terminal, until QUIT."""
-    cmd = ["dfrotz", "-m", "-p", "-Z", "0", "-w", "72", "-h", "999", story]
+    # a service started at boot has no /usr/games (where apt puts dfrotz) on its PATH
+    dfrotz = shutil.which("dfrotz") or "/usr/games/dfrotz"
+    cmd = [dfrotz, "-m", "-p", "-Z", "0", "-w", "72", "-h", "999", story]
     try:
         verbs, preps, others = vocabulary(story)
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-    except FileNotFoundError:
-        tty.say("ERR: NO DFROTZ OR STORY FILE")
+    except FileNotFoundError as e:
+        print(f"ERR: {e}", flush=True)
+        tty.say("ERR: NO DFROTZ" if e.filename == dfrotz else "ERR: NO STORY FILE")
         return
     cache = {}
 
