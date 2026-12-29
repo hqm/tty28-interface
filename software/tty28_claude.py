@@ -6,15 +6,18 @@ pause the answer prints. Keep typing right after CR LF to add another line to
 the same question. Type NEW on a line by itself to start a fresh conversation.
 
 Type AISLE to play Aisle, Sam Barlow's one-move interactive fiction (1999).
-AISLE N prints YOU ARE IN THE AISLE in place of the opening text, AISLE FRENCH (or AISLE FRANCAIS) starts in
-French, and the two can be combined. The real story file runs in the dfrotz
-Z-machine interpreter. Each command gives one ending, then the story starts
-over. EXIT or QUIT goes back to chat.
+AISLE N prints YOU ARE IN THE AISLE in place of the opening text. AISLE FRENCH
+(or FRANCAIS) and AISLE ENGLISH (or ANGLAIS) pick the language, and N can be
+combined with either. The language sticks: plain AISLE plays in the language of
+the last game. HELP or ? in chat prints these commands. The real story file runs in the dfrotz
+Z-machine interpreter. Each command gives one ending, then the teletype asks
+PLAY AGAIN? Y/N. Y or an empty line starts the story over, N leaves the game,
+and anything else is taken as the next move. EXIT or QUIT goes back to chat.
 
-A game in progress is noted in ~/.local/state/tty28-claude.json, so when the
-program starts again (a reboot, a power cut, a crash) it goes straight back into
-the game, in the same language, and prints YOU ARE IN THE AISLE. EXIT or QUIT
-clears the note.
+The language and whether a game is on are noted in
+~/.local/state/tty28-claude.json, so when the program starts again (a reboot, a
+power cut, a crash) it goes straight back into a game that was on, in the same
+language, and prints YOU ARE IN THE AISLE. After EXIT or QUIT it starts in chat.
 
 The BREAK key starts the game over, when a game is on: it stops whatever is
 printing (at the end of the line), drops what was typed, and prints YOU ARE IN
@@ -179,6 +182,15 @@ def encode(lines, fresh):
         out.extend([CR, CR, LF, LTRS])   # the second CR gives the carriage time to return
         shift = LTRS
     return out
+
+
+HELP = """\
+AISLE - PLAY THE GAME
+AISLE N - SKIP THE INTRO
+AISLE FRENCH / AISLE ENGLISH - PICK THE LANGUAGE. IT STAYS.
+IN THE GAME: EXIT TO LEAVE, BREAK KEY TO START OVER
+NEW - NEW CHAT
+ANYTHING ELSE - ASK CLAUDE"""
 
 
 class Break(Exception):
@@ -395,23 +407,20 @@ def to_french(client, text, cache):
     return cache[text]
 
 
-def note_game(state, french):
-    """Note the game in progress (french=None: no game), for the next start."""
+def note(state, game, french):
+    """Note for the next start: is a game on, and the language games are played in."""
     path = pathlib.Path(state)
-    if french is None:
-        path.unlink(missing_ok=True)
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"game": "AISLE", "french": french}))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"game": game, "french": french}))
 
 
-def noted_game(state):
-    """The note left by note_game, or None."""
+def noted(state):
+    """What note() left: {"game": bool, "french": bool}. Both False with no note."""
     try:
-        note = json.loads(pathlib.Path(state).read_text())
-        return {"french": bool(note["french"])}
+        got = json.loads(pathlib.Path(state).read_text())
+        return {"game": bool(got["game"]), "french": bool(got["french"])}
     except (OSError, ValueError, KeyError, TypeError):
-        return None
+        return {"game": False, "french": False}
 
 
 def play(tty, story, client, french, opening=True, state=STATE):
@@ -450,11 +459,27 @@ def play(tty, story, client, french, opening=True, state=STATE):
                 title=os.path.splitext(os.path.basename(story))[0], scene=scene,
                 verbs=" ".join(verbs), preps=" ".join(preps), others=" ".join(others))
             known = {w[:9] for w in verbs + preps + others}
-            note_game(state, french)
+            note(state, True, french)
+            def here():
+                tty.say("VOUS ETES DANS L'ALLEE." if french else "YOU ARE IN THE AISLE.")
+
+            def again():
+                """After an ending, offer another go. False: leave. Else the next move, or None."""
+                tty.say("REJOUER? O/N" if french else "PLAY AGAIN? Y/N")
+                reply = tty.hear(blank=True)
+                if reply in QUIT_WORDS or reply in NO_WORDS:
+                    print(f"> {reply}", flush=True)
+                    return False
+                if reply in YES_WORDS:
+                    print(f"> {reply or 'Y'}", flush=True)
+                    here()
+                    return None
+                return reply                    # something else typed: take it as the next move
+
             if opening:
                 show(scene)
             else:
-                tty.say("VOUS ETES DANS L'ALLEE." if french else "YOU ARE IN THE AISLE.")
+                here()
 
             def guess(text, answer):
                 """Claude's best guess at the story command for what the player typed."""
@@ -482,7 +507,7 @@ def play(tty, story, client, french, opening=True, state=STATE):
                     break
                 if line in LANG_WORDS:
                     french = LANG_WORDS[line]
-                    note_game(state, french)
+                    note(state, True, french)
                     tty.say("FRANCAIS" if french else "ENGLISH")
                     continue
                 if line.split()[0].lower() in META:
@@ -493,6 +518,9 @@ def play(tty, story, client, french, opening=True, state=STATE):
                     answer, ended = turn(line)  # the story's own parser gets first try
                     if ended:
                         show(answer)
+                        text = again()
+                        if text is False:
+                            break
                         continue
                 command = guess(line, answer)
                 if command is None or command == line:
@@ -508,14 +536,19 @@ def play(tty, story, client, french, opening=True, state=STATE):
                     break
                 if reply in YES_WORDS:
                     print(f"> {reply or 'Y'}", flush=True)
-                    show(turn(command)[0])
+                    answer, ended = turn(command)
+                    show(answer)
+                    if ended:
+                        text = again()
+                        if text is False:
+                            break
                 elif reply in NO_WORDS:
                     print(f"> {reply}", flush=True)
                 else:
                     text = reply                # something else typed: take it as the next move
         finally:
             proc.kill()
-    note_game(state, None)                      # left by QUIT: a restart goes to chat
+    note(state, False, french)                  # left by QUIT: a restart goes to chat
     tty.say("AU REVOIR" if french else "BYE")
 
 
@@ -529,15 +562,21 @@ def chat(tty, story, state=STATE):
             try:
                 return play(tty, story, client, french, opening, state)
             except Break:
-                french, opening = (noted_game(state) or {"french": french})["french"], False
+                french, opening = noted(state)["french"], False
 
     def turn():
         nonlocal history
         text = tty.hear()
         print(f"> {text}", flush=True)
+        if text in ("HELP", "?", "AIDE"):
+            tty.say(HELP)
+            return
         if text.split()[0] == "AISLE":
             options = text.split()[1:]
-            game("FRENCH" in options or "FRANCAIS" in options, "N" not in options)
+            french = noted(state)["french"]     # the language of the last game, unless one is named
+            for word in options:
+                french = LANG_WORDS.get(word, french)
+            game(french, "N" not in options)
             return
         if text == "NEW":
             history = []
@@ -553,9 +592,9 @@ def chat(tty, story, state=STATE):
         tty.say(answer)
 
     try:
-        noted = noted_game(state)
-        if noted:                   # a game was on when the program stopped
-            game(noted["french"], False)
+        last = noted(state)
+        if last["game"]:            # a game was on when the program stopped
+            game(last["french"], False)
         else:
             tty.say("CLAUDE ON")
     except Break:
