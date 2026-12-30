@@ -14,7 +14,7 @@ Z-machine interpreter. Each command gives one ending, then the teletype asks
 PLAY AGAIN? Y/N. Y or an empty line starts the story over, N leaves the game,
 and anything else is taken as the next move. EXIT or QUIT goes back to chat.
 
-The language and whether a game is on are noted in
+The language, the home place and whether a game is on are noted in
 ~/.local/state/tty28-claude.json, so when the program starts again (a reboot, a
 power cut, a crash) it goes straight back into a game that was on, in the same
 language, and prints YOU ARE IN THE AISLE. After EXIT or QUIT it starts in chat.
@@ -38,6 +38,13 @@ https://www.ifarchive.org/if-archive/games/zcode/Aisle.z5
 The loop is half duplex: the printer prints what the keyboard sends, and the Pi
 hears its own output. So the Pi never echoes the keyboard, and it throws away
 what it hears while it prints.
+
+In chat Claude can search the web and fetch pages (weather, opening hours, a
+recipe), with Anthropic's server-side web tools. Web search is billed per search
+and must be on for the organization in the Claude Console. Questions with no
+place named are answered for the teletype's home, NEWTONVILLE, MA 02460, USA
+until LOCATION sets another: LOCATION alone prints it, LOCATION followed by a
+place sets it. It is kept in the state file.
 
 Needs ANTHROPIC_API_KEY (or another credential the anthropic SDK reads).
 
@@ -94,10 +101,20 @@ Write out anything else in words (PLUS, PERCENT, EQUALS).
 
 The user types on the teletype keyboard. Their text arrives in upper case and \
 may have typos or stray characters. Guess what they mean. Answer in the user's \
-language; accents do not print."""
+language; accents do not print.
+
+You can search the web and fetch pages. Use them for things that change or that you do not know: weather, opening hours, prices, news, a recipe from a named site. Do not use them when you already know the answer. Never print a URL or name a source unless the user asks. Give the fact itself, not where to look. A recipe or a forecast may run longer than 40 words, but keep it as short as it can be and still be used."""
+
+# Claude's own web tools: they run on Anthropic's servers, nothing runs on the Pi
+WEB = [
+    {"type": "web_search_20260318", "name": "web_search", "max_uses": 6},
+    {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 6,
+     "max_content_tokens": 20000},
+]
 
 STORY = os.path.expanduser("~/games/Aisle.z5")
 STATE = os.path.expanduser("~/.local/state/tty28-claude.json")
+PLACE = "NEWTONVILLE, MA 02460, USA"     # home of the teletype until LOCATION sets another
 YES_WORDS = ("", "Y", "YES", "O", "OUI")
 NO_WORDS = ("N", "NO", "NON")
 QUIT_WORDS = ("QUIT", "Q", "EXIT", "BYE", "QUITTER")
@@ -189,6 +206,7 @@ AISLE - PLAY THE GAME
 AISLE N - SKIP THE INTRO
 AISLE FRENCH / AISLE ENGLISH - PICK THE LANGUAGE. IT STAYS.
 IN THE GAME: EXIT TO LEAVE, BREAK KEY TO START OVER
+LOCATION - SHOW HOME. LOCATION PARIS, FRANCE - SET IT
 NEW - NEW CHAT
 ANYTHING ELSE - ASK CLAUDE"""
 
@@ -298,7 +316,7 @@ class Console:
                 return line.strip().upper()
 
 
-def call(client, system, messages, max_tokens=2000):
+def call(client, system, messages, max_tokens=2000, tools=None):
     """One request to Claude. Returns (reply, None) or (None, text of the error)."""
     try:
         reply = client.beta.messages.create(
@@ -309,6 +327,7 @@ def call(client, system, messages, max_tokens=2000):
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
             messages=messages,
+            **({"tools": tools} if tools else {}),
         )
     except anthropic.AuthenticationError:
         return None, "ERR: BAD KEY"
@@ -323,21 +342,39 @@ def call(client, system, messages, max_tokens=2000):
 
 
 def words(reply):
-    return " ".join(b.text for b in reply.content if b.type == "text").strip()
+    """The reply's text. After a web search, only what follows the last result."""
+    parts = []
+    for b in reply.content:
+        if b.type == "text":
+            parts.append(b.text)    # an answer with citations comes as several text blocks
+        elif b.type != "thinking":
+            parts = []              # a tool call or its result: what came before was not the answer
+    return "".join(parts).strip()
 
 
-def ask(client, history):
+def ask(client, history, place):
     """Send the conversation to Claude. Returns the text to print."""
-    reply, err = call(client, SYSTEM, history)
-    if err:
-        return err
-    if reply.stop_reason == "refusal":
-        return "CAN'T HELP WITH THAT"
+    system = SYSTEM + (f"\n\nThe teletype is in {place}. Take that as the place when "
+                       "the user names none (weather, shops, what is near). "
+                       f"Now it is {time.strftime('%A %d %B %Y, %H:%M')} there.")
+    start = len(history)
+    for _ in range(4):
+        reply, err = call(client, system, history, max_tokens=4000, tools=WEB)
+        if err or reply.stop_reason == "refusal":
+            del history[start:]
+            return err or "CAN'T HELP WITH THAT"
+        for b in reply.content:
+            if b.type == "server_tool_use":
+                print(f"  {b.name}: {json.dumps(b.input)[:200]}", flush=True)
+        # the whole content goes back, thinking blocks and web results too: the API
+        # checks they are unchanged
+        history.append({"role": "assistant", "content": reply.content})
+        if reply.stop_reason != "pause_turn":   # paused: a long web turn, ask again to go on
+            break
     text = words(reply)
-    if not text:
+    if reply.stop_reason == "pause_turn" or not text:
+        del history[start:]
         return "ERR: NO REPLY"
-    # the whole content goes back, thinking blocks too: the API checks they are unchanged
-    history.append({"role": "assistant", "content": reply.content})
     return text
 
 
@@ -407,20 +444,21 @@ def to_french(client, text, cache):
     return cache[text]
 
 
-def note(state, game, french):
-    """Note for the next start: is a game on, and the language games are played in."""
-    path = pathlib.Path(state)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"game": game, "french": french}))
-
-
 def noted(state):
-    """What note() left: {"game": bool, "french": bool}. Both False with no note."""
+    """What note() left: {"game": bool, "french": bool, "place": str}, with defaults."""
     try:
         got = json.loads(pathlib.Path(state).read_text())
-        return {"game": bool(got["game"]), "french": bool(got["french"])}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {"game": False, "french": False}
+        return {"game": bool(got["game"]), "french": bool(got["french"]),
+                "place": str(got.get("place") or PLACE)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"game": False, "french": False, "place": PLACE}
+
+
+def note(state, **changes):
+    """Note for the next start: is a game on, the language of games, the home place."""
+    path = pathlib.Path(state)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**noted(state), **changes}))
 
 
 def play(tty, story, client, french, opening=True, state=STATE):
@@ -459,7 +497,7 @@ def play(tty, story, client, french, opening=True, state=STATE):
                 title=os.path.splitext(os.path.basename(story))[0], scene=scene,
                 verbs=" ".join(verbs), preps=" ".join(preps), others=" ".join(others))
             known = {w[:9] for w in verbs + preps + others}
-            note(state, True, french)
+            note(state, game=True, french=french)
             def here():
                 tty.say("VOUS ETES DANS L'ALLEE." if french else "YOU ARE IN THE AISLE.")
 
@@ -507,7 +545,7 @@ def play(tty, story, client, french, opening=True, state=STATE):
                     break
                 if line in LANG_WORDS:
                     french = LANG_WORDS[line]
-                    note(state, True, french)
+                    note(state, game=True, french=french)
                     tty.say("FRANCAIS" if french else "ENGLISH")
                     continue
                 if line.split()[0].lower() in META:
@@ -548,7 +586,7 @@ def play(tty, story, client, french, opening=True, state=STATE):
                     text = reply                # something else typed: take it as the next move
         finally:
             proc.kill()
-    note(state, False, french)                  # left by QUIT: a restart goes to chat
+    note(state, game=False, french=french)                  # left by QUIT: a restart goes to chat
     tty.say("AU REVOIR" if french else "BYE")
 
 
@@ -571,6 +609,12 @@ def chat(tty, story, state=STATE):
         if text in ("HELP", "?", "AIDE"):
             tty.say(HELP)
             return
+        if text.split()[0] == "LOCATION":
+            place = text[len("LOCATION"):].strip()
+            if place:
+                note(state, place=place)
+            tty.say("HOME: " + noted(state)["place"])
+            return
         if text.split()[0] == "AISLE":
             options = text.split()[1:]
             french = noted(state)["french"]     # the language of the last game, unless one is named
@@ -585,7 +629,7 @@ def chat(tty, story, state=STATE):
         if len(history) >= 2 * MAX_TURNS:
             history = []
         history.append({"role": "user", "content": text})
-        answer = ask(client, history)
+        answer = ask(client, history, noted(state)["place"])
         if history[-1]["role"] == "user":
             history.pop()           # no answer was stored: drop the question too
         print(f"< {answer}", flush=True)
