@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Talk to Claude on the Model 28 teletype.
 
-Type a question on the teletype keyboard and end it with CR LF. After a short
+The teletype prints ": " when it waits for typing. Type a question on the
+teletype keyboard and end it with CR LF. After a short
 pause the answer prints. Keep typing right after CR LF to add another line to
 the same question. Type NEW on a line by itself to start a fresh conversation.
 
@@ -201,6 +202,8 @@ def encode(lines, fresh):
     return out
 
 
+PROMPT = ": "       # printed when the teletype waits for typing (there is no > on the type basket)
+
 HELP = """\
 AISLE - PLAY THE GAME
 AISLE N - SKIP THE INTRO
@@ -245,6 +248,23 @@ class Teletype:
                 self.broken()
         self.shift = LTRS
 
+    def prompt(self):
+        """Print PROMPT, with no line end: the sign that the teletype is waiting for typing."""
+        codes = [] if self.fresh else [CR, CR, LF]
+        for ch in PROMPT:
+            codes += [SP] if ch == " " else [FIGS, ENC[ch][0]]
+        codes.append(LTRS)              # the keyboard sends no shift of its own
+        self.port.write(bytes(codes))
+        self.port.flush()
+        # drop our own echo, and no more than that: the user may start typing at once
+        heard, until = b"", time.monotonic() + 0.6
+        while len(heard) < len(codes) and time.monotonic() < until:
+            heard += self.port.read(1)
+        if MARK[:1] in heard:
+            self.broken()
+        self.shift = LTRS
+        self.fresh = False
+
     def broken(self):
         """A break was heard: wait for the loop to go quiet, then raise Break."""
         print("BREAK", flush=True)
@@ -259,6 +279,7 @@ class Teletype:
 
         blank: also return an empty line (CR LF alone) as "".
         """
+        self.prompt()
         buf = []
         ended = False
         last = time.monotonic()
@@ -306,6 +327,7 @@ class Console:
             print(line)
 
     def hear(self, blank=False):
+        print(PROMPT, end="", flush=True)
         while True:
             line = sys.stdin.readline()
             if not line:
