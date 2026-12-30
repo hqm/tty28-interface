@@ -20,7 +20,8 @@ The language, the home place and whether a game is on are noted in
 power cut, a crash) it goes straight back into a game that was on, in the same
 language, and prints YOU ARE IN THE AISLE. After EXIT or QUIT it starts in chat.
 
-The BREAK key starts the game over, when a game is on: it stops whatever is
+The BREAK key (or BLANK: the Pi cannot tell them apart) starts the game over,
+when a game is on: it stops whatever is
 printing (at the end of the line), drops what was typed, and prints YOU ARE IN
 THE AISLE. In chat BREAK does nothing, so an open loop (teletype switched off)
 cannot start a game.
@@ -218,17 +219,22 @@ class Break(Exception):
     """The BREAK key was pressed."""
 
 
-MARK = b"\xff\x00\x00"       # how the tty driver reports a break once PARMRK is set
+# The BREAK key opens the loop. On this interface most presses reach the Pi as
+# plain 0 characters (one for a tap, a run while the key is held), and now and
+# then as a break the tty driver flags (0xFF 0 0 once PARMRK is set). Both hold
+# a 0, and nothing the Pi prints does, so any 0 heard is taken as BREAK. The
+# BLANK key also sends a 0, so it acts as BREAK too.
+MARK = b"\xff\x00\x00"
 
 
 class Teletype:
     def __init__(self, port, usos):
-        # PARMRK: a break arrives as MARK, not as a lone 0 (which is also the BLANK key).
-        # No 5-bit character is 0xFF, so MARK cannot be typed.
+        # PARMRK: a flagged break arrives as MARK. No 5-bit character is 0xFF.
         attrs = termios.tcgetattr(port.fd)
         attrs[0] = (attrs[0] | termios.PARMRK) & ~(termios.IGNBRK | termios.BRKINT)
         termios.tcsetattr(port.fd, termios.TCSANOW, attrs)
         self.port = port
+        self.early = b""        # typing that came in while the prompt's echo was awaited
         self.usos = usos
         self.shift = LTRS
         self.fresh = True       # nothing printed on the current line yet
@@ -244,7 +250,7 @@ class Teletype:
             if i == len(lines) - 1:
                 time.sleep(0.5)
             # what we hear now is our own echo from the loop: dropped, but for a break
-            if MARK in self.port.read(self.port.in_waiting):
+            if b"\x00" in self.port.read(self.port.in_waiting):
                 self.broken()
         self.shift = LTRS
 
@@ -256,12 +262,16 @@ class Teletype:
         codes.append(LTRS)              # the keyboard sends no shift of its own
         self.port.write(bytes(codes))
         self.port.flush()
-        # drop our own echo, and no more than that: the user may start typing at once
-        heard, until = b"", time.monotonic() + 0.6
-        while len(heard) < len(codes) and time.monotonic() < until:
-            heard += self.port.read(1)
-        if MARK[:1] in heard:
-            self.broken()
+        # Drop our own echo and nothing else: the user may start typing at once, and
+        # with the loop supply off there is no echo at all.
+        until = time.monotonic() + 0.6
+        for code in codes:
+            b = b""
+            while not b and time.monotonic() < until:
+                b = self.port.read(1)
+            if b != bytes([code]):
+                self.early = b
+                break
         self.shift = LTRS
         self.fresh = False
 
@@ -271,6 +281,7 @@ class Teletype:
         while self.port.read(1):
             pass
         self.port.reset_input_buffer()
+        self.early = b""
         self.shift = LTRS
         raise Break
 
@@ -284,7 +295,7 @@ class Teletype:
         ended = False
         last = time.monotonic()
         while True:
-            b = self.port.read(1)
+            b, self.early = self.early or self.port.read(1), b""
             now = time.monotonic()
             if not b:
                 if ended and now - last >= IDLE:
@@ -295,9 +306,10 @@ class Teletype:
                 continue
             last = now
             if b == MARK[:1]:
-                if self.port.read(2) == MARK[1:]:
-                    self.broken()
-                continue
+                self.port.read(2)
+                self.broken()
+            if b == b"\x00":
+                self.broken()
             code = b[0] & 0x1F
             if code in (LTRS, FIGS):
                 self.shift = code
@@ -312,7 +324,7 @@ class Teletype:
                 self.fresh = False
                 if self.usos:
                     self.shift = LTRS
-            elif code != NUL:
+            else:
                 ch = (LETTERS if self.shift == LTRS else FIGURES)[code]
                 if ch not in SKIP:
                     buf.append(ch)
