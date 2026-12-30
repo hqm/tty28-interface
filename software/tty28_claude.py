@@ -20,11 +20,11 @@ The language, the home place and whether a game is on are noted in
 power cut, a crash) it goes straight back into a game that was on, in the same
 language, and prints YOU ARE IN THE AISLE. After EXIT or QUIT it starts in chat.
 
-The BREAK key (or BLANK: the Pi cannot tell them apart) starts the game over,
-when a game is on: it stops whatever is
-printing (at the end of the line), drops what was typed, and prints YOU ARE IN
-THE AISLE. In chat BREAK does nothing, so an open loop (teletype switched off)
-cannot start a game.
+The BREAK key (or BLANK: the Pi cannot tell them apart) stops the game, when a
+game is on: it stops whatever is printing (at the end of the line), drops what
+was typed, and asks START OVER? Y/N/Q. Y prints YOU ARE IN THE AISLE, Q leaves
+the game, and anything else (a key hit by accident) carries on. In chat BREAK
+does nothing, so an open loop (teletype switched off) cannot start a game.
 
 The story's own parser only takes short commands in its own words. So what the
 player types is tried as it is, and if the story does not take it, Claude
@@ -550,8 +550,8 @@ def play(tty, story, client, french, opening=True, state=STATE):
 
             if opening:
                 show(scene)
-            else:
-                here()
+            elif opening is False:
+                here()                          # None: carry on with no line printed
 
             def guess(text, answer):
                 """Claude's best guess at the story command for what the player typed."""
@@ -629,12 +629,25 @@ def chat(tty, story, state=STATE):
     history = []
 
     def game(french, opening):
-        """Play until QUIT. BREAK starts the game over, in the language it was in."""
+        """Play until QUIT. BREAK asks first: start over, carry on, or quit."""
         while True:
             try:
                 return play(tty, story, client, french, opening, state)
             except Break:
-                french, opening = noted(state)["french"], False
+                french = noted(state)["french"]
+            reply = None
+            while reply is None:
+                try:                            # BREAK by accident: only Y starts over
+                    tty.say("RECOMMENCER? O/N/Q" if french else "START OVER? Y/N/Q")
+                    reply = tty.hear(blank=True)
+                except Break:
+                    pass                        # BREAK again: ask again
+            print(f"> {reply}", flush=True)
+            if reply in QUIT_WORDS:
+                note(state, game=False, french=french)
+                tty.say("AU REVOIR" if french else "BYE")
+                return
+            opening = False if reply and reply in YES_WORDS else None
 
     def turn():
         nonlocal history
