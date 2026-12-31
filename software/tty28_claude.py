@@ -2,9 +2,9 @@
 """Talk to Claude on the Model 28 teletype.
 
 The teletype prints ": " when it waits for typing. Type a question on the
-teletype keyboard and end it with CR LF. After a short
-pause the answer prints. Keep typing right after CR LF to add another line to
-the same question. Type NEW on a line by itself to start a fresh conversation.
+teletype keyboard. CR ends a line (the Pi sends the line feed), and a second
+CR right after it sends the question, so a question can run over several
+lines. Type NEW on a line by itself to start a fresh conversation.
 
 Type AISLE to play Aisle, Sam Barlow's one-move interactive fiction (1999).
 AISLE N prints YOU ARE IN THE AISLE in place of the opening text. AISLE FRENCH
@@ -86,7 +86,6 @@ ENC.update({ch: (i, FIGS) for i, ch in enumerate(FIGURES) if ch not in SKIP})
 
 MODEL = "claude-opus-5-6"
 WIDTH = 72
-IDLE = 1.5          # seconds of quiet after CR/LF before the question is sent
 MAX_CHARS = 600     # longest answer that is printed (one minute of printing)
 MAX_TURNS = 30      # start a fresh conversation after this many questions
 
@@ -210,6 +209,7 @@ AISLE - PLAY THE GAME
 AISLE N - SKIP THE INTRO
 AISLE FRENCH / AISLE ENGLISH - PICK THE LANGUAGE. IT STAYS.
 IN THE GAME: EXIT TO LEAVE, BREAK KEY TO START OVER
+TO SEND: CAR RET TWICE. ONE CAR RET STARTS A NEW LINE
 LOCATION - SHOW HOME. LOCATION PARIS, FRANCE - SET IT
 NEW - NEW CHAT
 ANYTHING ELSE - ASK CLAUDE"""
@@ -233,6 +233,13 @@ class Teletype:
         attrs = termios.tcgetattr(port.fd)
         attrs[0] = (attrs[0] | termios.PARMRK) & ~(termios.IGNBRK | termios.BRKINT)
         termios.tcsetattr(port.fd, termios.TCSANOW, attrs)
+        # The UART's FIFO holds a lone key back 0.43 s at 75 baud, too long for the
+        # LF that answers a CR (see tty28_nofifo.py). Done last: setting the port
+        # up turns the FIFO back on.
+        helper = pathlib.Path(__file__).with_name("tty28_nofifo.py")
+        done = subprocess.run(["sudo", "-n", sys.executable, str(helper)],
+                              capture_output=True, text=True)
+        print((done.stdout or done.stderr).strip() or "FIFO: no word from the helper", flush=True)
         self.port = port
         self.early = b""        # typing that came in while the prompt's echo was awaited
         self.usos = usos
@@ -285,26 +292,39 @@ class Teletype:
         self.shift = LTRS
         raise Break
 
-    def hear(self, blank=False):
-        """Wait for a line from the keyboard and return it.
+    def feed(self):
+        """The user hit CR: send the line feed for them."""
+        time.sleep(0.03)                # let the key's stop bits end before our start bit
+        self.port.write(bytes([LF]))
+        self.port.flush()
+        self.fresh = True
+        until = time.monotonic() + 0.3
+        b = b""
+        while not b and time.monotonic() < until:
+            b = self.port.read(1)
+        # b is our own LF back from the loop, or nothing (loop supply off). Anything
+        # else is a key hit while the LF was on the line: the two ran together and
+        # the character is lost, but for a CR, which is kept for the caller.
+        if b in (MARK[:1], b"\x00", bytes([CR])):
+            self.early = b
+        elif b and b != bytes([LF]):
+            print(f"  lost a key during the line feed: {b.hex()}", flush=True)
 
-        blank: also return an empty line (CR LF alone) as "".
+    def hear(self, blank=False):
+        """Wait for typing from the keyboard and return it as one line.
+
+        CR ends a line, and the Pi sends the LF. A second CR with nothing typed
+        since sends the message, so it can run over several lines.
+
+        blank: a CR with nothing typed at all returns "" at once.
         """
         self.prompt()
         buf = []
-        ended = False
-        last = time.monotonic()
+        armed = False                   # the last key was CR: one more sends the message
         while True:
             b, self.early = self.early or self.port.read(1), b""
-            now = time.monotonic()
             if not b:
-                if ended and now - last >= IDLE:
-                    text = " ".join("".join(buf).split())
-                    if text or blank:
-                        return text
-                    buf, ended = [], False
                 continue
-            last = now
             if b == MARK[:1]:
                 self.port.read(2)
                 self.broken()
@@ -314,14 +334,23 @@ class Teletype:
             if code in (LTRS, FIGS):
                 self.shift = code
             elif code == CR:
-                ended = True
+                text = " ".join("".join(buf).split())
+                if armed or (blank and not text):
+                    if text or blank:
+                        return text
+                    buf, armed = [], False
+                    self.prompt()       # nothing typed: still waiting
+                    continue
+                armed = True
+                buf.append(" ")
+                self.feed()
             elif code == LF:
-                ended = True
-                self.fresh = True
+                self.fresh = True       # the user's own LF: allowed, and not counted
                 buf.append(" ")
             elif code == SP:
                 buf.append(" ")
                 self.fresh = False
+                armed = False
                 if self.usos:
                     self.shift = LTRS
             else:
@@ -329,7 +358,7 @@ class Teletype:
                 if ch not in SKIP:
                     buf.append(ch)
                     self.fresh = False
-                    ended = False
+                    armed = False
 
 
 class Console:
@@ -388,9 +417,15 @@ def words(reply):
 
 def ask(client, history, place):
     """Send the conversation to Claude. Returns the text to print."""
-    system = SYSTEM + (f"\n\nThe teletype is in {place}. Take that as the place when "
-                       "the user names none (weather, shops, what is near). "
-                       f"Now it is {time.strftime('%A %d %B %Y, %H:%M')} there.")
+    # The place and time ride on the user's turn, not in the system prompt: the
+    # API ties the thinking blocks in the history to the system prompt they were
+    # made under, and answers 400 once it changes (the clock did, each minute).
+    system = SYSTEM + ("\n\nEach user turn starts with a line in square brackets, "
+                       "added by the teletype program: where the teletype is and the "
+                       "time there. Take that as the place when the user names none "
+                       "(weather, shops, what is near). Do not mention the line.")
+    history[-1]["content"] = (f"[{place}. {time.strftime('%A %d %B %Y, %H:%M')}]\n"
+                              + history[-1]["content"])
     start = len(history)
     for _ in range(4):
         reply, err = call(client, system, history, max_tokens=4000, tools=WEB)

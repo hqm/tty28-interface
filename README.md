@@ -25,6 +25,7 @@ isolate the loop from the Pi.
 | `software/tty28.py` | Pi-side Baudot bridge (pyserial) |
 | `software/tty28_claude.py` | Chat with Claude on the teletype; `AISLE` plays Aisle in `dfrotz`, with Claude turning free-form or French typing into the game's commands. Setup notes are in the file's docstring |
 | `software/tty28-claude.service` | systemd user service that runs `tty28_claude.py` from boot; a game in progress comes back after a reboot. Install steps are in the file |
+| `software/tty28_nofifo.py` | Turns off the Pi 4 UART's receive FIFO so a typed key reaches the program at once (0.1 s, not 0.5 s). `tty28_claude.py` runs it through `sudo` when it opens the port |
 | `software/tty28_test.py` | Debug: print a test message (or `--ryry`) on the teletype |
 | `software/tty28_recv.py` | Debug: decode whatever the teletype sends and print it on the Pi terminal (`--raw` shows codes) |
 | `software/gpiowatch.py` | Debug: sample GPIO levels via `/dev/gpiomem` and count transitions, to see whether RXD moves at all |
