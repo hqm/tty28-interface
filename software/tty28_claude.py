@@ -202,6 +202,10 @@ def encode(lines, fresh):
     return out
 
 
+# seconds a character takes: start, 5 data and 2 stop bits at 75 baud, and a hair
+# more so the Pi never gets ahead of the line
+CHAR_TIME = 8 / 75 * 1.005
+
 PROMPT = ": "       # printed when the teletype waits for typing (there is no > on the type basket)
 
 HELP = """\
@@ -246,13 +250,26 @@ class Teletype:
         self.shift = LTRS
         self.fresh = True       # nothing printed on the current line yet
 
+    def send(self, codes):
+        """Put the codes on the line, and return when the last one has left.
+
+        One at a time, a character time apart: with the FIFO off the UART holds a
+        single character, and the kernel driver, handed more, loses most of them.
+        """
+        start = time.monotonic()
+        for i, code in enumerate(codes):
+            wait = start + i * CHAR_TIME - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self.port.write(bytes([code]))
+        self.port.flush()
+
     def say(self, text, limit=MAX_CHARS):
         lines = clean(text, limit)
         if not lines:
             return
         for i, line in enumerate(lines):    # a line at a time, so BREAK can stop a long print
-            self.port.write(bytes(encode([line], self.fresh)))
-            self.port.flush()               # waits until the last character has left
+            self.send(encode([line], self.fresh))
             self.fresh = True
             if i == len(lines) - 1:
                 time.sleep(0.5)
@@ -267,8 +284,7 @@ class Teletype:
         for ch in PROMPT:
             codes += [SP] if ch == " " else [FIGS, ENC[ch][0]]
         codes.append(LTRS)              # the keyboard sends no shift of its own
-        self.port.write(bytes(codes))
-        self.port.flush()
+        self.send(codes)
         # Drop our own echo and nothing else: the user may start typing at once, and
         # with the loop supply off there is no echo at all.
         until = time.monotonic() + 0.6
@@ -295,8 +311,7 @@ class Teletype:
     def feed(self):
         """The user hit CR: send the line feed for them."""
         time.sleep(0.03)                # let the key's stop bits end before our start bit
-        self.port.write(bytes([LF]))
-        self.port.flush()
+        self.send([LF])
         self.fresh = True
         until = time.monotonic() + 0.3
         b = b""
